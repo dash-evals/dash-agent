@@ -26,7 +26,7 @@ from uuid import uuid4
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
-from dash_agent.config import AgentConfig
+from dash_agent.config import AgentConfig, RedisConfig
 
 logger = logging.getLogger(__name__)
 
@@ -107,10 +107,12 @@ class ReasoningPipeline:
         self,
         llm: BaseChatModel,
         config: AgentConfig | None = None,
+        memory_store: Any | None = None,
     ) -> None:
         self._llm = llm
         self._config = config or AgentConfig()
         self._scorer = ConfidenceScorer(threshold=self._config.confidence_threshold)
+        self._memory = memory_store
 
     async def run(
         self,
@@ -127,6 +129,19 @@ class ReasoningPipeline:
 
         accumulated_answer = ""
         pipeline_start = time.monotonic()
+
+        # If memory is available, prepend relevant prior context from this
+        # session to help the agent build on earlier conclusions (AGENT-4).
+        if self._memory and session_id:
+            from dash_agent.reasoning.memory import MemorySearchResult
+            mem_result: MemorySearchResult = self._memory.search_session_memory(
+                session_id=session_id,
+                query_embedding=[],  # TODO: embed query for memory search
+                top_k=3,
+            )
+            if mem_result.entries:
+                prior = "\n".join(f"- {e.content}" for e in mem_result.entries)
+                messages.append(HumanMessage(content=f"Prior context from this session:\n{prior}"))
 
         for step_idx in range(self._config.max_reasoning_steps):
             step = ReasoningStep()
